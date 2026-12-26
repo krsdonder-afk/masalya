@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Masalya</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111417;color:#f3f5f2;font:16px/1.5 system-ui,sans-serif}
+#app{max-width:480px;min-height:100vh;margin:auto;padding:16px;display:flex;flex-direction:column}#screen{flex:1}
+h1{font-size:1.6rem;line-height:1.2}h2{margin:0;flex:1;font-size:1.15rem}a,.logo{color:#ffb35c}.logo{font-size:1.5rem;font-weight:800}
+button,input,textarea,select{font:inherit;color:inherit;background:#1c2226;border:1px solid #465961;border-radius:12px;padding:10px 12px}button{cursor:pointer}button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #ffb35c;outline-offset:2px}
+label{display:block;margin:12px 0}label input,label textarea,label select{display:block;width:100%;margin-top:4px}
+.primary{background:#ffb35c;color:#211506;border:0;font-weight:700}.muted{color:#aab5b5;font-size:.85rem}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.char{padding:0;overflow:hidden;text-align:left}.char div{height:120px;display:grid;place-items:center;font-size:3.5rem;font-weight:800}.char p{margin:10px;font-size:.85rem}
+.item{display:block;width:100%;text-align:left;margin:8px 0}#messages{height:52vh;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:8px 0}
+.msg{max-width:86%;background:#1c2226;padding:10px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}.me{align-self:flex-end;background:#ffb35c;color:#211506}.msg img{display:block;width:100%;border-radius:10px;margin-top:8px}.msg button{display:block;margin-top:8px;padding:5px 10px;font-size:.8rem;background:#2b353a}
+#send{display:flex;gap:8px}#send input{flex:1;min-width:0}#status{min-height:1.5em;color:#ffcf98}
+#err{min-height:1.5em;color:#ff9c8a}.card{padding:12px;border:1px solid #354045;border-radius:14px;margin:8px 0}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;position:sticky;bottom:0;background:#111417;padding:10px 0}nav button{padding:9px 2px;font-size:.8rem}[hidden]{display:none!important}
+</style></head><body><main id="app"><span class="logo">Masalya</span><div id="screen"></div><p id="err" role="alert"></p><p id="status" role="status"></p>
+<nav id="nav" hidden><button data-go="discover">Keşfet</button><button data-go="chats">Sohbetler</button><button data-go="create">Oluştur</button><button data-go="settings">Ayarlar</button></nav></main>
+<script>
+const MODELS={text:"gemini-3.8-flash",voice:"gemini-3.8-flash-tts",image:"gemini-3.1-flash-lite-image"};
+const base=[
+{id:1,name:"Kaptan Mira",cat:"Macera",bio:"Bulutların üstünde uçan bir geminin inatçı, esprili kadın kaptanı.",hello:"Fırtına yaklaşıyor ve dümencim kayıp. Dümene mi geçersin, haritaya mı bakarsın?",color:"#b95731,#33253b"},
+{id:2,name:"Dedektif Aras",cat:"Gizem",bio:"Yağmurlu bir şehirde çözülemeyen dosyaların peşindeki sakin dedektif.",hello:"Kapı içeriden kilitli, saat 03.17'de durmuş. Sence önce neye bakmalıyız?",color:"#246c7b,#182332"},
+{id:3,name:"Büyücü Lale",cat:"Fantastik",bio:"Büyüleri çoğu zaman yanlış giden neşeli kütüphaneci.",hello:"Dikkat et, o kitap ısırıyor! Kayıp büyüyü bulmama yardım eder misin?",color:"#5a7d35,#173e35"},
+{id:4,name:"Ünite Yedi",cat:"Bilim kurgu",bio:"İnsan duygularını anlamaya çalışan meraklı uzay istasyonu robotu.",hello:"Mürettebat uyanıyor: 1 kişi. Beklenen: 40 kişi. Durumu birlikte araştıralım mı?",color:"#8b3e55,#252a49"}];
+const VOICES={Sulafat:"Sıcak",Achernar:"Yumuşak",Leda:"Genç",Aoede:"Ferah",Kore:"Net ve güçlü"};
+let saved={};try{saved=JSON.parse(localStorage.getItem("masalya")||"{}")}catch{}
+const S={view:"gate",key:"",cur:null,busy:false,audio:null,play:0,q:"",custom:saved.custom||[],chats:saved.chats||{},blocked:saved.blocked||[],voice:saved.voice||"Sulafat",auto:!!saved.auto};
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const say=t=>$("status").textContent=t,fail=t=>{$("err").textContent=t;$("status").textContent="";};
+const all=()=>[...S.custom,...base],find=id=>all().find(c=>c.id===id),bg=c=>`style="background:linear-gradient(145deg,${c.color})"`;
+function save(){try{localStorage.setItem("masalya",JSON.stringify({custom:S.custom,blocked:S.blocked,voice:S.voice,auto:S.auto,chats:Object.fromEntries(Object.entries(S.chats).map(([k,v])=>[k,v.filter(m=>!m.img&&!m.pic).map(({me,t})=>({me,t}))]))}))}catch{say("Sohbet bu tarayıcıya kaydedilemedi.")}}
+async function api(model,body,seconds=90){
+ if(!S.key)throw Error("Önce Ayarlar'dan Gemini anahtarını gir.");
+ let r;try{r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":S.key},body:JSON.stringify(body),signal:AbortSignal.timeout(seconds*1000)})}
+ catch(e){throw Error(e.name==="TimeoutError"?`${seconds} saniye içinde yanıt gelmedi. Google'a ulaşılamıyor veya istek engelleniyor.`:"Bağlantı kurulamadı. İnternetini kontrol et.")}
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok)throw Error(`Google hatası ${r.status}: ${d.error?.message||r.statusText||"bilinmeyen hata"}`);
+ const parts=(d.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought);
+ if(!parts.length)throw Error("Yapay zekâ bu isteğe yanıt vermedi"+(d.candidates?.[0]?.finishReason?` (bitiş nedeni: ${d.candidates[0].finishReason})`:"")+". Farklı biçimde yazmayı dene.");
+ return parts;
+}
+async function reply(c,chat){
+ const h=chat.slice(1).filter(m=>!m.pic&&!m.img).slice(-12);while(h.length&&!h[0].me)h.shift();
+ const parts=await api(MODELS.text,{system_instruction:{parts:[{text:`Sen ${c.name} adlı kurgusal bir karaktersin. Kişiliğin ve hikâyen: ${c.bio}\nSohbeti şu sözle açtın: ${c.hello}\nDoğal Türkçe konuş. Kullanıcının son mesajına doğrudan karşılık ver, önceki ayrıntıları hatırla ve kendini tekrar etme. Genellikle 1-4 cümle yaz. Kullanıcının yerine konuşma. Cinsel açıdan açık içerik üretme. Gerçek insan olduğunu iddia etme. Kullanıcı kendine zarar verme veya gerçek bir tehlikeden söz ederse rolü bırak, şefkatle acil yardıma ve güvendiği birine yönlendir.`}]},contents:h.map(m=>({role:m.me?"user":"model",parts:[{text:m.t}]})),generationConfig:{thinkingConfig:{thinkingLevel:"low"}}});
+ const t=parts.map(p=>p.text||"").join("").trim();if(!t)throw Error("Boş yanıt geldi. Tekrar dene.");return t;
+}
+function wav(b64){
+ const raw=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));if(String.fromCharCode(...raw.slice(0,4))==="RIFF")return new Blob([raw],{type:"audio/wav"});
+ const h=new DataView(new ArrayBuffer(44)),w=(o,s)=>[...s].forEach((c,i)=>h.setUint8(o+i,c.charCodeAt(0)));
+ w(0,"RIFF");h.setUint32(4,36+raw.length,true);w(8,"WAVEfmt ");h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);h.setUint32(24,24000,true);h.setUint32(28,48000,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,"data");h.setUint32(40,raw.length,true);
+ return new Blob([h.buffer,raw],{type:"audio/wav"});
+}
+function hush(){S.play++;if(S.audio){S.audio.pause();S.audio=null}}
+async function speak(m){
+ hush();const n=S.play;say("Ses hazırlanıyor…");
+ try{
+  if(!m.url||m.voice!==S.voice){
+   const voice=S.voice,parts=await api(MODELS.voice,{contents:[{role:"user",parts:[{text:m.t,speech_metadata:{style:"doğal, sıcak ve samimi Türkçe konuşma"}}]}],generationConfig:{responseModalities:["AUDIO"],responseFormat:{audio:{mimeType:"AUDIO_L16",sampleRate:24000}},speechConfig:{voiceConfig:{voice}}}},60);
+   const a=parts.find(p=>p.inlineData);if(!a)throw Error("Ses verisi gelmedi.");if(m.url)URL.revokeObjectURL(m.url);m.url=URL.createObjectURL(wav(a.inlineData.data));m.voice=voice;
+  }
+  if(n!==S.play)return;S.audio=new Audio(m.url);await S.audio.play();say("");
+ }catch(e){if(n===S.play)fail(e.name==="NotAllowedError"?"Ses hazır ama tarayıcı kendiliğinden çalmadı. Seslendir'e bas.":e.message)}
+}
+function messages(){const b=$("messages");if(!b)return;b.innerHTML=S.chats[S.cur].map((m,i)=>`<div class="msg ${m.me?"me":""}">${esc(m.t)}${m.img?`<img src="${esc(m.img)}" alt="Yapay zekâ görseli">`:""}${m.me||m.img?"":`<button data-speak="${i}">Seslendir</button>`}</div>`).join("")+(S.busy?'<div class="msg">Hazırlanıyor…</div>':"");b.scrollTop=b.scrollHeight;$("go").disabled=$("draw").disabled=S.busy}
+async function send(t,picture){
+ t=t.trim();if(!t||S.busy)return;if(!S.key){S.view="settings";draw();return fail("Önce Gemini anahtarını gir.")}
+ const id=S.cur,c=find(id),chat=S.chats[id],mine={me:true,t:picture?"Görsel: "+t:t,pic:picture};chat.push(mine);S.busy=true;$("text").value="";say(picture?"Görsel çiziliyor… bu 10-30 saniye sürebilir":"Yanıt bekleniyor…");fail("");messages();let out,err;
+ try{
+  if(picture){const p=(await api(MODELS.image,{contents:[{role:"user",parts:[{text:"Şu tarife göre tek bir görsel oluştur: "+t}]}],generationConfig:{responseModalities:["TEXT","IMAGE"]}},120)).find(p=>p.inlineData);if(!p)throw Error("Görsel gelmedi. Tarifi değiştirip tekrar dene.");out={t:"Görselin hazır.",img:`data:${p.inlineData.mimeType};base64,${p.inlineData.data}`}}
+  else out={t:await reply(c,chat)};
+  chat.push(out);
+ }catch(e){err=e;const i=chat.indexOf(mine);if(i>=0)chat.splice(i,1)}
+ S.busy=false;save();if(S.view==="chat"){messages();if(S.cur===id){if(err){$("text").value=t;say("");fail(err.message)}else{say("");if(S.auto&&!picture)speak(out)}}}
+}
+function cards(){const q=S.q.toLocaleLowerCase("tr");$("cards").innerHTML=all().filter(c=>!S.blocked.includes(c.id)&&(c.name+c.cat+c.bio).toLocaleLowerCase("tr").includes(q)).map(c=>`<button class="char" data-chat="${c.id}"><div ${bg(c)}>${esc(c.name[0])}</div><p><strong>${esc(c.name)}</strong><br>${esc(c.bio)}</p></button>`).join("")||"<p>Karakter bulunamadı.</p>"}
+function draw(){
+ hush();say("");fail("");$("nav").hidden=S.view==="gate";const x=$("screen");
+ if(S.view==="gate")x.innerHTML='<h1>Hikâyeye sen yön ver.</h1><p>Bu uygulama 18 yaş ve üzeri içindir. Karakterler yapay zekâdır, gerçek kişi değildir.</p><button class="primary" id="enter">18 yaşındayım veya daha büyüğüm</button>';
+ if(S.view==="settings")x.innerHTML=`<h1>Ayarlar</h1><form id="settings"><label>Gemini API anahtarı<input type="password" id="key" autocomplete="off" value="${esc(S.key)}"></label><p class="muted"><a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">Google AI Studio'dan anahtar al</a>. Anahtar kaydedilmez; sayfayı yenileyince tekrar girersin. Bu dosyayı yayınlama, yalnızca kendi denemen için kullan.</p><label>Kadın sesi<select id="voice">${Object.entries(VOICES).map(([k,v])=>`<option value="${k}" ${k===S.voice?"selected":""}>${v} (${k})</option>`).join("")}</select></label><button class="primary">Kaydet ve başla</button></form><div class="card"><h3>Bağlantıyı sına</h3><p class="muted">Anahtarı kaydettikten sonra bu düğme Google'a kısa bir istek gönderir ve sonucu burada yazar.</p><button id="test">Bağlantıyı sına</button></div><div class="card"><h3>Log</h3><p id="log" class="muted">Henüz kayıt yok.</p><button id="clr">Log'u temizle</button></div><p class="muted">Mesajların yanıt üretmek için Google'a gönderilir. Kişisel veya gizli bilgi yazma.</p><button id="unblock">Engelleri kaldır</button> <button id="wipe">Tüm sohbetleri sil</button>`;
+ if(S.view==="discover"){x.innerHTML=`<h1>Bugün kiminle konuşacaksın?</h1><input id="search" aria-label="Karakter ara" placeholder="Karakter ara" value="${esc(S.q)}" style="width:100%"><div class="cards" id="cards"></div>`;cards();$("search").oninput=e=>{S.q=e.target.value;cards()}}
+ if(S.view==="chats")x.innerHTML="<h1>Sohbetler</h1>"+(all().filter(c=>S.chats[c.id]&&!S.blocked.includes(c.id)).map(c=>`<button class="item" data-chat="${c.id}"><strong>${esc(c.name)}</strong><br><span class="muted">${esc(S.chats[c.id].at(-1).t.slice(0,70))}</span></button>`).join("")||"<p>Henüz sohbetin yok.</p>");
+ if(S.view==="create")x.innerHTML='<h1>Karakterini oluştur</h1><form id="make"><label>Adı<input id="name" maxlength="28" required></label><label>Türü<input id="cat" maxlength="28" value="Macera" required></label><label>Kişiliği ve hikâyesi<textarea id="bio" rows="5" maxlength="1500" required></textarea></label><label>Açılış mesajı<textarea id="hello" rows="3" maxlength="400" required></textarea></label><button class="primary">Oluştur ve konuş</button></form>';
+ if(S.view==="chat"){const c=find(S.cur);x.innerHTML=`<div class="row"><button data-go="discover" aria-label="Geri">←</button><h2>${esc(c.name)}</h2><button id="block">Engelle</button></div><button id="auto" aria-pressed="${S.auto}">Otomatik ses: ${S.auto?"Açık":"Kapalı"}</button><div id="messages" aria-live="polite"></div><form id="send"><input id="text" maxlength="2000" autocomplete="off" aria-label="Mesajın" placeholder="Mesajını yaz"><button class="primary" id="go">Gönder</button></form><button id="draw" style="width:100%;margin-top:8px">Yazdığımdan görsel oluştur</button>`;messages()}
+}
+function openChat(id){S.cur=id;S.chats[id]??=[{t:find(id).hello}];S.view="chat";save();draw()}
+function log(t){if($("log"))$("log").textContent=new Date().toLocaleTimeString("tr-TR")+" — "+t}
+async function test(){
+ const el=$("test");el.disabled=true;el.textContent="Sınanıyor…";log("İstek gönderiliyor…");
+ try{const p=await api(MODELS.text,{contents:[{role:"user",parts:[{text:"Merhaba"}]}],generationConfig:{thinkingConfig:{thinkingLevel:"low"}}},30);el.textContent="Bağlantı çalışıyor";log("Yanıt geldi: "+(p.map(x=>x.text||"").join(" ").slice(0,120)||"(boş)"))}
+ catch(e){el.textContent="Bağlantı kurulamadı";log("HATA: "+e.message)}
+}
+$("app").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const d=b.dataset;
+ if(d.go){S.view=d.go;draw()}else if(d.chat)openChat(+d.chat);else if(d.speak)speak(S.chats[S.cur][+d.speak]);
+ else if(b.id==="enter"){S.view="settings";draw()}else if(b.id==="draw"){const t=$("text").value;t.trim()?send(t,true):fail("Önce görseli mesaj kutusunda tarif et.")}
+ else if(b.id==="auto"){S.auto=!S.auto;b.textContent="Otomatik ses: "+(S.auto?"Açık":"Kapalı");b.setAttribute("aria-pressed",S.auto);if(!S.auto)hush();save()}
+ else if(b.id==="test")test();else if(b.id==="clr")btop();else if(b.id==="block"){S.blocked.push(S.cur);S.view="discover";save();draw()}else if(b.id==="unblock"){S.blocked=[];save();say("Engeller kaldırıldı.")}
+ else if(b.id==="wipe"&&!S.busy&&confirm("Tüm sohbetler silinsin mi?")){S.chats={};save();say("Sohbetler silindi.")}
+});
+function btop(){if($("log"))$("log").textContent="Henüz kayıt yok."}
+$("app").addEventListener("submit",e=>{e.preventDefault();const id=e.target.id;
+ if(id==="settings"){S.key=$("key").value.trim();S.voice=$("voice").value;save();if(!S.key)return fail("Anahtarı yapıştır.");S.view="discover";draw()}
+ if(id==="send")send($("text").value,false);
+ if(id==="make"){const v=k=>$(k).value.trim();if(!v("name")||!v("bio")||!v("hello"))return fail("Tüm alanları doldur.");const c={id:Date.now(),name:v("name"),cat:v("cat"),bio:v("bio"),hello:v("hello"),color:"#a56b22,#243d49"};S.custom.unshift(c);openChat(c.id)}
+});
+draw();
+</script></body></html>
